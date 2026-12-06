@@ -5,7 +5,7 @@ from parse_ioc.export_ioc import ExportIOC
 from parse_ioc.enrich_ioc import EnrichIOC
 
 
-mmdb_path = "/home/j/Downloads/GeoLite2"
+mmdb_path = "/your/path/to/GeoLite2"
 city_mmdb = f"{mmdb_path}/GeoLite2-City.mmdb"
 asn_mmdb = f"{mmdb_path}/GeoLite2-ASN.mmdb"
 
