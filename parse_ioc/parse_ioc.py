@@ -1,11 +1,9 @@
 import ipaddress
 import json
 import re
-import sqlite3
-import sys
 import tomllib
 from dataclasses import dataclass, field, asdict
-from typing import Any, BinaryIO, TextIO, Union
+from typing import Any, Union
 from urllib.parse import urlparse
 
 
@@ -42,8 +40,10 @@ class _IOCRecord:
 
 	def _preclean(self) -> None:
 		"""Suppresses multiple forward and backward slashes. Does not affect _check_domain()."""
+		self.ioc = self.ioc.replace("://", "<HTTP_SCHEME_SLASHES_PLACEHOLDER>")
 		while "//" in self.ioc:
 			self.ioc = self.ioc.replace("//", "/")
+		self.ioc = self.ioc.replace("<HTTP_SCHEME_SLASHES_PLACEHOLDER>", "://")
 		while "\\\\" in self.ioc:
 			self.ioc = self.ioc.replace("\\\\", "\\")
 		self.ioc = self.ioc.lower().replace("hxxp", "http").replace("[://]", "://").replace("**.", "").replace("*.", "")
@@ -88,25 +88,25 @@ class _IOCRecord:
 
 	def _check_sha512(self) -> bool:
 		"""Check for SHA-512 hash, only based on string length."""
-		if re.search("^[A-Za-z0-9]{128}$", self.ioc):
+		if re.search("^[A-Fa-f0-9]{128}$", self.ioc):
 			self.ioc_type = "sha512"
 			return True
 
 	def _check_sha256(self) -> bool:
 		"""Check for SHA-256 hash, only based on string length."""
-		if re.search("^[A-Za-z0-9]{64}$", self.ioc):
+		if re.search("^[A-Fa-f0-9]{64}$", self.ioc):
 			self.ioc_type = "sha256"
 			return True
 
 	def _check_sha1(self) -> bool:
 		"""Check for SHA-1 hash, only based on string length."""
-		if re.search("^[A-Za-z0-9]{40}$", self.ioc):
+		if re.search("^[A-Fa-f0-9]{40}$", self.ioc):
 			self.ioc_type = "sha1"
 			return True
 
 	def _check_md5(self) -> bool:
 		"""Check for MD5 hash, only based on string length."""
-		if re.search("^[A-Za-z0-9]{32}$", self.ioc):
+		if re.search("^[A-Fa-f0-9]{32}$", self.ioc):
 			self.ioc_type = "md5"
 			return True
 
@@ -237,7 +237,7 @@ class ParseIOC:
 	for batch processing, or used with static methods for single strings.
 	"""
 
-	def __init__(self, input_source: Union[str, list[str], TextIO, None] = None) -> None:
+	def __init__(self, input_source: Union[str, list[str], None] = None) -> None:
 		self.input_source = input_source
 
 	@staticmethod
@@ -248,7 +248,7 @@ class ParseIOC:
 		"""
 		return _IOCRecord(ioc_str)
 
-	def parse_many(self, input_source: list[str] | TextIO | None = None, mode="combined") -> dict[str, Any] | list[Any]:
+	def parse_many(self, input_source: list[str] | None = None, mode="combined") -> dict[str, Any] | list[Any]:
 		"""Parse a list of strings, or a text file.
 
 		Args:
@@ -282,6 +282,8 @@ class ParseIOC:
 		# return list of dicts, with "extra" items split into their own list entries (not nested)
 		elif mode == "single":
 			return self._single_extra_helper(for_assembler)
+		else:
+			raise ValueError(f"unsupported mode: {mode}")
 
 	def _assembler(self, l: list[str]) -> dict:
 		"""Combines all IOCs, including nested "extra" entries, into one deduped dictionary."""
@@ -312,7 +314,7 @@ class ParseIOC:
 		"""Maps parsed IOC fields to a schema defined in an external TOML mapping file.
 
 		Args:
-			iocs: A list of IOC dictionaries parse_many(mode="single"), or the dictionary returned by parse_one().
+			iocs: A list of IOC dictionaries parse_many(mode="single"), or the dictionary returned by parse_one().to_dict
 			map_file: Path to a TOML configuration file containing a field map.
 			keep_types: If True, nests mapped fields under their respective IOC types.
 
@@ -365,77 +367,3 @@ class ParseIOC:
 					if isinstance(values, list):
 						fields_dict[field_name] = list(dict.fromkeys(values))
 		return out
-
-	def _NYI_to_sqlite(self, db_path: str = "iocs.db") -> None:
-		"""NOT YET IMPLEMENTED: Exports indicators to a SQLite database."""
-		if self.input_source is None:
-			raise ValueError("No input source provided to ParseIOC parser.")
-		
-		#ioc_data = self.parse_many(mode="combined")
-		ioc_data = "TODO: PROVIDE AN INPUT OBJECT (SINGLE MODE) TO THIS METHOD"
-
-		conn = sqlite3.connect(db_path)
-		cursor = conn.cursor()
-		cursor.execute("CREATE TABLE IF NOT EXISTS indicators (ioc TEXT PRIMARY KEY, ioc_type TEXT NOT NULL)")
-
-		to_insert = []
-		if isinstance(ioc_data, dict):
-			for ioc_type, iocs in ioc_data.items():
-				for ioc in iocs:
-					to_insert.append((ioc, ioc_type))
-
-		cursor.executemany("INSERT OR IGNORE INTO indicators (ioc, ioc_type) VALUES (?, ?)", to_insert)
-		conn.commit()
-		conn.close()
-		print(f"exported {len(to_insert)} indicators to {db_path}")
-
-
-if __name__ == "__main__":
-
-	# parse a single item
-	single_result = ParseIOC.parse_one("https://user:password@bad.local:8080")
-	print(" parse_one ".center(80, "="))
-	print(f"{single_result.to_dict=}")
-	print(f"{single_result.to_json=}")
-	print(f"{single_result.ioc_type}")
-
-	# parse many items from a file using the parser
-	file_parser = ParseIOC("tests/ioc_examples.txt")
-
-	print(" parse_many - combined ".center(80, "="))
-	print(json.dumps(file_parser.parse_many(mode="combined"), indent=4))
-
-	# parse many items from a file using the parser in single mode
-	print(" parse_many - single ".center(80, "="))
-	list_of_dicts = file_parser.parse_many(mode="single")
-	print(json.dumps(list_of_dicts, indent=4))
-
-	print(" map_fields - without types ".center(80, "="))
-	map_without_types = file_parser.map_fields(list_of_dicts, map_file="map_ecs.toml")
-	print(json.dumps(map_without_types, indent=4))
-
-	print(" map_fields - with types ".center(80, "="))
-	map_with_types = file_parser.map_fields(list_of_dicts, map_file="map_ecs.toml", keep_types=True)
-	print(json.dumps(map_with_types, indent=4))
-
-	print(" parse_one map_fields - without types ".center(80, "="))
-	single_map_without_types = file_parser.map_fields(single_result.to_dict, map_file="map_ecs.toml")
-	print(json.dumps(single_map_without_types, indent=4))
-
-	print(" parse_one map_fields - with types ".center(80, "="))
-	single_map_with_types = file_parser.map_fields(single_result.to_dict, map_file="map_ecs.toml", keep_types=True)
-	print(json.dumps(single_map_with_types, indent=4))
-
-	print(" read a whole file, then parse_one+map_fields - without types ".center(80, "="))
-	with open("tests/ioc_examples.txt", "r") as f:
-		for line in f:
-			parsed_line = ParseIOC.parse_one(line).to_dict
-			mapped_line = file_parser.map_fields(parsed_line, map_file="map_ecs.toml")
-			print(json.dumps(mapped_line, indent=4))
-
-	print(" read a whole file, then parse_one+map_fields - with types ".center(80, "="))
-	with open("tests/ioc_examples.txt", "r") as f:
-		for line in f:
-			parsed_line = ParseIOC.parse_one(line).to_dict
-			mapped_line = file_parser.map_fields(parsed_line, map_file="map_ecs.toml", keep_types=True)
-			print(json.dumps(mapped_line, indent=4))

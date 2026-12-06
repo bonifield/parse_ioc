@@ -8,6 +8,14 @@ dependencies = []
 [project.urls]
 Homepage = "https://github.com/bonifield/parse_ioc"
 
+[project.optional-dependencies]
+enrich = [
+    "maxminddb>=3.3.0",
+    "polars>=2.2.0",
+    "psycopg2-binary>=2.9.13",
+    "sqlalchemy>=2.1.9",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",

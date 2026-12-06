@@ -1,6 +1,6 @@
 # ParseIOC
 
-Parse a list of indicators into a dictionary, JSON structure, or Sqlite database for programmatic use.
+Parse a list of indicators into a dictionary or JSON structure for programmatic use. Optionally export to a Polars dataframe, SQLite3 or PostgreSQL databases, or CSV. If exported to a Polars dataframe, optionally add MaxMind geodata to IP addresses and networks.
 
 Handles:
 - emails and their domains
@@ -10,9 +10,9 @@ Handles:
 
 ...with the goal of **mapping this dictionary to fields in a SIEM** or similar database.
 
-This enables programatic use of an IOC file to quickly query specific values in a SIEM, such as `source.ip` or `file.hash.sha256`.
+This enables programmatic use of an IOC file to quickly query specific values in a SIEM, such as `source.ip` or `file.hash.sha256`.
 
-This tool will support more formats (imphash, ssdeep, ja3+) "eventually".
+This tool will support more formats (imphash, ssdeep, ja3+) eventually.
 
 **Otherwise-unidentifiable strings are categorized as "file".**
 
@@ -32,16 +32,34 @@ IOCs are categorized as one of these types:
 - extra: `credentials`
 - extra: `port`
 
+Once parsed and exported to a Polars dataframe, you may also geo-enrich IPv4 and IPv6 addresses and networks.
+
+## Table of Contents
+
+[ParseIOC Usage](#parseioc-usage)
+
+[ExportIOC Usage](#exportioc-usage)
+
+[EnrichIOC Usage](#enrichioc-usage)
+
+[Sample Map File](#sample-map-file)
 
 ## Setup
 
 ```
 uv add parse_ioc
 # or
-python3 -m pip install parse_ioc
+pip install parse_ioc
 ```
 
-## Usage
+with extras for `ExportIOC` and `EnrichIOC`
+```
+uv add "parse_ioc[enrich]"
+# or
+pip install "parse_ioc[enrich]"
+```
+
+## `ParseIOC` Usage
 
 
 ### Import
@@ -161,16 +179,170 @@ Specify `keep_types=True` in `map_fields()` to nest the SIEM values under the or
 ```
 
 
-## Gotchas
-- Domain names must have a period (`.`) otherwise the string will be considered a file.
+### `ParseIOC` Gotchas
+- Domain names must have a period (`.`) otherwise the string will automatically be considered a file
 - This regex in the domain checker, determines if the parsed domain name drops further down to the `file` checker or not:
 ```
 file_extensions = re.compile(r"\.(?:exe|dll|msi|bat|cmd|elf|scr|cpl|ps1|vbs|pdf|docx|xlsx|pptx|doc|xls|ppt|rtf|csv|txt|log|xml|zip|rar|7z|tar|gz|iso|img|dmg|cab|png|jpg|jpeg|gif|ico|bmp|svg|mp3|mp4|wav|avi|mov|js|php|css|html|htm|sql|conf|ini|yaml|yml|json)$", re.IGNORECASE)
 ```
 
+## ExportIOC Usage
+
+requires `uv add "parse_ioc[enrich]"`
+
+parse using `parse_many()` and `combined mode`, instantiate `ExportIOC`
+```
+parser = ParseIOC("tests/ioc_examples.txt")
+p = parser.parse_many(mode="combined")
+i = ExportIOC(p)
+```
+
+export to Polars dataframe, CSV, SQLite3, or PostgreSQL
+```
+df = i.to_polars()
+i.to_csv("/path/to/data.csv")
+i.to_sqlite("/path/to/data.sqlite")
+i.to_postgresql("postgresql+psycopg2://username:password@server:5432/database")
+```
+
+## EnrichIOC Usage
+
+requires `uv add "parse_ioc[enrich]"`
+
+create a Polars dataframe first, then geo-enrich
+```
+city_mmdb = "/path/to/GeoLite2-City.mmdb"
+asn_mmdb = "/path/to/GeoLite2-ASN.mmdb"
+
+df = i.to_polars()
+if not df.is_empty():
+	enricher = EnrichIOC(city_mmdb=city_mmdb, asn_mmdb=asn_mmdb)
+	enriched_ip_df = enricher.enrich(df).filter(pl.col("indicator_type").is_in(["ipv4", "ipv4_network", "ipv6", "ipv6_network"]))
+	print(enriched_ip_df)
+```
+
+sample output
+```
+shape: (7, 11)
+┌────────────────┬────────────────┬─────────────┬─────────────┬───┬───────────┬─────────┬────────────┬────────────────┐
+│ indicator      ┆ indicator_type ┆ python_type ┆ country_iso ┆ … ┆ longitude ┆ asn     ┆ as_org     ┆ network        │
+│ ---            ┆ ---            ┆ ---         ┆ ---         ┆   ┆ ---       ┆ ---     ┆ ---        ┆ ---            │
+│ str            ┆ str            ┆ str         ┆ str         ┆   ┆ f64       ┆ str     ┆ str        ┆ str            │
+╞════════════════╪════════════════╪═════════════╪═════════════╪═══╪═══════════╪═════════╪════════════╪════════════════╡
+│ 192.168.20.20  ┆ ipv4           ┆ str         ┆ null        ┆ … ┆ null      ┆ null    ┆ null       ┆ 192.168.0.0/16 │
+│ 8.8.8.8        ┆ ipv4           ┆ str         ┆ US          ┆ … ┆ -97.822   ┆ AS15169 ┆ Google LLC ┆ 8.8.8.0/24     │
+│ 192.168.1.1    ┆ ipv4           ┆ str         ┆ null        ┆ … ┆ null      ┆ null    ┆ null       ┆ 192.168.0.0/16 │
+│ 1.2.3.4        ┆ ipv4           ┆ str         ┆ AU          ┆ … ┆ 143.2104  ┆ null    ┆ null       ┆ 1.2.0.0/22     │
+│ 192.168.1.0/24 ┆ ipv4_network   ┆ str         ┆ null        ┆ … ┆ null      ┆ null    ┆ null       ┆ 192.168.0.0/16 │
+│ 8.8.8.0/24     ┆ ipv4_network   ┆ str         ┆ US          ┆ … ┆ -97.822   ┆ AS15169 ┆ Google LLC ┆ 8.8.8.0/24     │
+│ fe80::         ┆ ipv6           ┆ str         ┆ null        ┆ … ┆ null      ┆ null    ┆ null       ┆ fe80::/10      │
+└────────────────┴────────────────┴─────────────┴─────────────┴───┴───────────┴─────────┴────────────┴────────────────┘
+```
+
+## Sample Map File
+
+note [map_ecs.toml](map_ecs.toml) as a more robust version of this config
+```
+[field_map]
+# https://www.elastic.co/docs/reference/ecs/ecs-field-reference
+
+email = [
+	"email.from.address",
+	"email.sender.address",
+	"email.to.address",
+	"email.reply_to.address",
+	"email.cc.address",
+	"email.bcc.address",
+]
+
+domain = [
+	"destination.domain",
+	"url.domain",
+	"tls.client.server_name",
+	"dns.question.registered_domain",
+]
+
+ipv4 = [
+	"source.ip",
+	"destination.ip",
+	"dns.resolved_ip",
+	"network.forwarded_ip",
+	"threat.enrichments.indicator.ip",
+]
+
+ipv4_network = [
+	"source.ip",
+	"destination.ip",
+	"dns.resolved_ip",
+	"network.forwarded_ip",
+	"threat.enrichments.indicator.ip",
+]
+
+ipv6 = [
+	"source.ip",
+	"destination.ip",
+	"dns.resolved_ip",
+	"network.forwarded_ip",
+	"threat.enrichments.indicator.ip",
+]
+
+ipv6_network = [
+	"source.ip",
+	"destination.ip",
+	"dns.resolved_ip",
+	"network.forwarded_ip",
+	"threat.enrichments.indicator.ip",
+]
+
+file_path_linux = [
+	"file.path",
+	"file.name",
+]
+
+file_path_windows = [
+	"file.path",
+	"file.name",
+]
+
+md5 = [
+	"dll.hash.md5",
+	"email.attachments.file.hash.md5",
+	"file.hash.md5",
+	"process.hash.md5",
+]
+
+sha256 = [
+	"dll.hash.sha256",
+	"email.attachments.file.hash.sha256",
+	"file.hash.sha256",
+	"process.hash.sha256",
+]
+
+sha1 = [
+	"dll.hash.sha1",
+	"email.attachments.file.hash.sha1",
+	"file.hash.sha1",
+	"process.hash.sha1",
+]
+
+sha512 = [
+	"dll.hash.sha512",
+	"email.attachments.file.hash.sha512",
+	"file.hash.sha512",
+	"process.hash.sha512",
+]
+
+port = [
+	"source.port",
+	"destination.port",
+]
+
+```
 
 ## TODO
 
+- use `email-validator`
+- CSV input support
 - add optional type conversions to match TheHive5 default observable types
 	- change the list of categorizations in README to a markdown table, showing the converted types
 - need to streamline and optimize code
