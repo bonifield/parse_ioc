@@ -3,6 +3,7 @@ import polars as pl
 from parse_ioc.parse_ioc import ParseIOC
 from parse_ioc.export_ioc import ExportIOC
 from parse_ioc.enrich_ioc import EnrichIOC
+from parse_ioc.query_builder import ElasticsearchQueryBuilder
 
 
 mmdb_path = "/your/path/to/GeoLite2"
@@ -72,3 +73,32 @@ if __name__ == "__main__":
 		enricher = EnrichIOC(city_mmdb=city_mmdb, asn_mmdb=asn_mmdb)
 		enriched_df = enricher.enrich(df).filter(pl.col("indicator_type").is_in(["ipv4", "ipv4_network", "ipv6", "ipv6_network"]))
 		print(enriched_df)
+
+	print(" create Elastic ES|QL queries ".center(80, "="))
+	# parse indicators
+	from parse_ioc import ParseIOC
+	parser = ParseIOC("tests/ioc_examples.txt")
+	p = parser.parse_many(mode="single")
+	# map fields
+	mapped_fields = parser.map_fields(p, map_file="map_ecs.toml", keep_types=True)
+	print(json.dumps(mapped_fields, indent=4))
+	# build queries
+	sweeper = ElasticsearchQueryBuilder(mapped_fields, dataview="logs-*", timeframe="NOW() - 7d", chunk_size=10)
+	print(json.dumps(sweeper.field_map, indent=4))
+	#print(sweeper.field_map)
+	print("*"*50)
+	print("count")
+	print("*"*50)
+	print(sweeper.build_esql_query(mode="count"))
+	print("*"*50)
+	print("per_indicator_count")
+	print("*"*50)
+	print(sweeper.build_esql_query(mode="per_indicator_count"))
+	print("*"*50)
+	print("event_breakdown")
+	print("*"*50)
+	print(sweeper.build_esql_query(mode="event_breakdown"))
+	print("*"*50)
+	print("raw")
+	print("*"*50)
+	print(sweeper.build_esql_query(mode="raw"))

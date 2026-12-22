@@ -131,7 +131,7 @@ wheels = [
 
 [[package]]
 name = "parse-ioc"
-version = "0.8.1"
+version = "0.8.2"
 source = { virtual = "." }
 
 [package.optional-dependencies]

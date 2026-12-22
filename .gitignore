@@ -18,6 +18,7 @@ wheels/
 *.env
 *.db
 output.txt
+out
 
 # temp files
 *~

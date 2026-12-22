@@ -9,6 +9,7 @@ from parse_ioc import ParseIOC
 import pytest
 from parse_ioc.export_ioc import ExportIOC, _normalize_indicators
 from parse_ioc.enrich_ioc import EnrichIOC
+from parse_ioc.query_builder import ElasticsearchQueryBuilder
 
 
 TEST_IOC_FILE = "tests/ioc_examples.txt"
@@ -305,3 +306,54 @@ def test_geo_enricher_parse_ip_and_enrich(monkeypatch):
 	if PRINT_ENABLED:
 		print(f" {function_name} ".center(80, "="))
 		print(enriched)
+
+def _build_test_sweeper():
+	parser = ParseIOC(TEST_IOC_FILE)
+	p = parser.parse_many(mode="single")
+	mapped_fields = parser.map_fields(p, map_file=TEST_MAP_FILE, keep_types=True)
+	sweeper = ElasticsearchQueryBuilder(mapped_fields, dataview="logs-*", timeframe="NOW() - 7d", chunk_size=10)
+	return mapped_fields, sweeper
+
+
+def test_elasticsearch_query_builder_field_map():
+	function_name = inspect.currentframe().f_code.co_name
+	mapped_fields, sweeper = _build_test_sweeper()
+
+	assert isinstance(mapped_fields, dict)
+	assert isinstance(sweeper.field_map, dict)
+	assert sweeper.field_map == mapped_fields
+
+	if PRINT_ENABLED:
+		print(f" {function_name} ".center(80, "="))
+		print(json.dumps(mapped_fields, indent=4))
+		print(json.dumps(sweeper.field_map, indent=4))
+
+
+@pytest.mark.parametrize("mode", ["count", "per_indicator_count", "event_breakdown", "raw"])
+def test_elasticsearch_query_builder_modes(mode):
+	function_name = inspect.currentframe().f_code.co_name
+	_, sweeper = _build_test_sweeper()
+
+	queries = sweeper.build_esql_query(mode=mode)
+
+	assert isinstance(queries, list)
+	assert len(queries) > 0
+	assert all(isinstance(q, str) and q.startswith('SET unmapped_fields = "nullify"; FROM logs-* | WHERE @timestamp >= NOW() - 7d') for q in queries)
+	assert all("| LIMIT 1000" in q for q in queries)
+
+	if mode == "count":
+		assert all("| STATS hit_count = COUNT(*) | SORT hit_count DESC" in q for q in queries)
+	elif mode == "per_indicator_count":
+		assert all("STATS hit_count = COUNT(*) BY " in q and "| KEEP hit_count," in q for q in queries)
+	elif mode == "event_breakdown":
+		assert all("event.dataset, event.action" in q for q in queries)
+	elif mode == "raw":
+		assert all("| KEEP * | SORT @timestamp DESC" in q for q in queries)
+
+	if PRINT_ENABLED:
+		print(f" {function_name} [{mode}] ".center(80, "="))
+		print("*" * 50)
+		print(mode)
+		print("*" * 50)
+		print(queries)
+

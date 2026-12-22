@@ -1,6 +1,6 @@
 # ParseIOC
 
-Parse a list of indicators into a dictionary or JSON structure for programmatic use. Optionally export to a Polars dataframe, SQLite3 or PostgreSQL databases, or CSV. If exported to a Polars dataframe, optionally add MaxMind geodata to IP addresses and networks.
+Parse a list of indicators into a dictionary or JSON structure for programmatic use. Optionally export to a Polars dataframe, SQLite3 or PostgreSQL databases, or CSV. If exported to a Polars dataframe, optionally add MaxMind geodata to IP addresses and networks. Optionally map the categorized indicators to specified SIEM field names, and then create Elasticsearch `ES|QL` queries (future, also Splunk queries).
 
 Handles:
 - emails and their domains
@@ -8,7 +8,7 @@ Handles:
 - ipv4 and ipv6 addresses and networks
 - md5, sha1, sha256, and sha512 hashes
 
-...with the goal of **mapping this dictionary to fields in a SIEM** or similar database.
+...with the goal of **mapping this dictionary to fields in a SIEM** or similar database, and **creating SIEM query strings**.
 
 This enables programmatic use of an IOC file to quickly query specific values in a SIEM, such as `source.ip` or `file.hash.sha256`.
 
@@ -42,7 +42,11 @@ Once parsed and exported to a Polars dataframe, you may also geo-enrich IPv4 and
 
 [EnrichIOC Usage](#enrichioc-usage)
 
+[ElasticsearchQueryBuilder Usage](#elasticsearchquerybuilder-usage)
+
 [Sample Map File](#sample-map-file)
+
+[TODO](#todo)
 
 ## Setup
 
@@ -91,14 +95,14 @@ available attributes:
 >>> e = ParseIOC.parse_one("alice@email.local").to_dict
 >>> print(json.dumps(e, indent=4))
 {
-    "ioc": "alice@email.local",
-    "ioc_type": "email",
-    "extra": [
-        {
-            "ioc": "email.local",
-            "ioc_type": "domain"
-        }
-    ]
+	"ioc": "alice@email.local",
+	"ioc_type": "email",
+	"extra": [
+		{
+			"ioc": "email.local",
+			"ioc_type": "domain"
+		}
+	]
 }
 ```
 
@@ -113,11 +117,11 @@ Using `mode="combined"` produces one dictionary of categorized indicators
 >>> p = parser.parse_many(mode="combined")
 >>> print(json.dumps(p, indent=4))
 {
-    "email": [
-        "bob@email.local",
-        "bob@emailsubdomain.bad.local.xn--p1ai",
-        "xn--bob--o4d3g5c@xn--c1a3a5a.xn--p1ai",
-        ...
+	"email": [
+		"bob@email.local",
+		"bob@emailsubdomain.bad.local.xn--p1ai",
+		"xn--bob--o4d3g5c@xn--c1a3a5a.xn--p1ai",
+		...
 ```
 
 Using `mode="single"` produces a list of dictionaries in the `parse_one()` style
@@ -127,23 +131,23 @@ Using `mode="single"` produces a list of dictionaries in the `parse_one()` style
 >>> p = parser.parse_many(mode="single")
 >>> print(json.dumps(p, indent=4))
 [
-    {
-        "ioc": "bob@email.local",
-        "ioc_type": "email"
-    },
-    {
-        "ioc": "email.local",
-        "ioc_type": "domain"
-    },
-    {
-        "ioc": 9443,
-        "ioc_type": "port"
-    },
-    {
-        "ioc": "username:password",
-        "ioc_type": "credentials"
-    },
-    ...
+	{
+		"ioc": "bob@email.local",
+		"ioc_type": "email"
+	},
+	{
+		"ioc": "email.local",
+		"ioc_type": "domain"
+	},
+	{
+		"ioc": 9443,
+		"ioc_type": "port"
+	},
+	{
+		"ioc": "username:password",
+		"ioc_type": "credentials"
+	},
+	...
 ```
 
 
@@ -156,11 +160,11 @@ These examples use `map_ecs.toml` as a reference for parsing a file into [Elasti
 >>> mapped_fields = parser.map_fields(list_of_dicts, map_file="map_ecs.toml")
 >>> print(json.dumps(mapped_fields, indent=4))
 {
-    "destination.domain": [
-        "email.local",
-        "emailsubdomain.bad.local",
-        "emailsubdomain.bad.local.xn--p1ai",
-        ...
+	"destination.domain": [
+		"email.local",
+		"emailsubdomain.bad.local",
+		"emailsubdomain.bad.local.xn--p1ai",
+		...
 ```
 
 Specify `keep_types=True` in `map_fields()` to nest the SIEM values under the original type categorizations
@@ -170,12 +174,12 @@ Specify `keep_types=True` in `map_fields()` to nest the SIEM values under the or
 >>> mapped_fields = parser.map_fields(list_of_dicts, map_file="map_ecs.toml", keep_types=True)
 >>> print(json.dumps(mapped_fields, indent=4))
 {
-    "domain": {
-        "destination.domain": [
-            "email.local",
-            "emailsubdomain.bad.local",
-            "emailsubdomain.bad.local.xn--p1ai",
-             ...
+	"domain": {
+		"destination.domain": [
+			"email.local",
+			"emailsubdomain.bad.local",
+			"emailsubdomain.bad.local.xn--p1ai",
+			 ...
 ```
 
 
@@ -237,6 +241,52 @@ shape: (7, 11)
 │ 8.8.8.0/24     ┆ ipv4_network   ┆ str         ┆ US          ┆ … ┆ -97.822   ┆ AS15169 ┆ Google LLC ┆ 8.8.8.0/24     │
 │ fe80::         ┆ ipv6           ┆ str         ┆ null        ┆ … ┆ null      ┆ null    ┆ null       ┆ fe80::/10      │
 └────────────────┴────────────────┴─────────────┴─────────────┴───┴───────────┴─────────┴────────────┴────────────────┘
+```
+
+## ElasticsearchQueryBuilder Usage
+
+creates [Elasticsearch ES|QL queries](https://www.elastic.co/docs/reference/query-languages/esql) from mapped indicators; **this is still in development, some queries may not entirely work (but most or all probably will)**
+
+**uses `mode="single"`** - future versions will add `combined` mode
+
+first, parse IOCs using `single` mode, then map them with `map_ecs.toml` and `keep_types=True`
+
+```
+# parse IOCs
+from parse_ioc import ParseIOC
+parser = ParseIOC("tests/ioc_examples.txt")
+p = parser.parse_many(mode="single")
+# map IOCs
+mapped_fields = parser.map_fields(p, map_file="map_ecs.toml", keep_types=True)
+```
+
+next, call `ElasticsearchQueryBuilder` and specify the mapped field object, your Elastic data view, an [Elastic relative timeframe string](https://www.elastic.co/docs/reference/query-languages/esql/functions-operators/date-time-functions/now), and chunk size which specifies the maximum IOCs you want in each query
+- defaults:
+  - `dataview`: `logs-*`
+  - `timeframe`: `NOW() - 7d`
+  - `chunk`: must be 1 or more
+
+```
+eqb = ElasticsearchQueryBuilder(mapped_fields, dataview="logs-*", timeframe="NOW() - 7d", chunk_size=10)
+```
+
+then call `build_esql_query()` with a given mode (below) to create your queries (creates a list of `ES|QL` strings)
+
+```
+my_queries = eqb.build_esql_query(mode="count")
+print(json.dumps(my_queries, indent=4))
+```
+
+supported query modes - **these may change, expand, or even be deleted**
+- **`count`** (**default mode**): a simple count of matches, `"| STATS hit_count = COUNT(*) | SORT hit_count DESC"`
+- **`per_indicator_count`**: a simple count by the given field, `| STATS hit_count = COUNT(*) BY {field_name} | KEEP hit_count, {field_name} | SORT hit_count DESC`
+- **`event_breakdown`**: a count of the field, dataset, and action taken, `| STATS hit_count = COUNT(*) BY {field_name}, event.dataset, event.action | KEEP hit_count, {field_name}, event.dataset, event.action | SORT hit_count DESC`
+- **`raw`**: event rows called using `KEEP *` as to be useful for dataframes, CSVs, etc, `| KEEP * | SORT @timestamp DESC`
+
+sample output (`mode="event_breakdown"`) - a list of results
+
+```
+['SET unmapped_fields = "nullify"; FROM logs-* | WHERE @timestamp >= NOW() - 7d | WHERE destination.domain IN ("website.local", "bad.local") | STATS hit_count = COUNT(*) BY destination.domain, event.dataset, event.action | KEEP hit_count, destination.domain, event.dataset, event.action | SORT hit_count DESC | LIMIT 1000', ...
 ```
 
 ## Sample Map File
@@ -341,6 +391,11 @@ port = [
 
 ## TODO
 
+- docstrings!
+- support `mode="combined"` in `ElasticsearchQueryBuilder`
+- implement `SplunkQueryBuilder`
+- add a helper wrapper for parsing and mapping inside query builders
+- provide a wider range of queries, allow users to provide post-where-pipe queries
 - use `email-validator`
 - CSV input support
 - add optional type conversions to match TheHive5 default observable types
